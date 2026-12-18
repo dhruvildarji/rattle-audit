@@ -1,0 +1,37 @@
+//! Contracts that are weaker than they look. It shows what `rattle-audit` reports, and was never compiled.
+
+#![total]
+
+const LIMIT: u32 = 100;
+
+unsafe extern "C" {
+    safe fn read_clock() -> u64;
+}
+
+/// Filling the slice with zeros would meet this.
+pub fn sort(items: &mut [u32])
+    ensures { specs.Sorted items.new }
+{
+    items.sort();
+}
+
+/// `LIMIT` binds a new variable here, so any `Some` will do.
+pub fn cap(n: u32) -> Option<u32>
+    ensures { elim result [ Some LIMIT ↦ ⊤ | _ ↦ ⊥ ] }
+{
+    Some(if n < LIMIT { n } else { LIMIT })
+}
+
+/// Always returning `false` would meet this.
+pub fn contains(items: &[u32], key: u32) -> bool
+    ensures { items.now ≡ items.now }
+{
+    items.contains(&key)
+}
+
+/// This one says what it means.
+pub fn push(items: &mut Vec<u32>, n: u32)
+    ensures { items.new ≡ items.old ++ [ n ] }
+{
+    items.push(n);
+}
