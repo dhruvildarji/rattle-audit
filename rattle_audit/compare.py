@@ -1,6 +1,7 @@
 """What a change does to the promises of a crate. It goes by text, and judges only what text can show."""
 import contextlib
 import io
+import os
 import subprocess
 import tarfile
 import tempfile
@@ -86,19 +87,51 @@ def older(path, against):
     folder = git("rev-parse", "--absolute-git-dir").decode().rstrip("\n")
     if prefix and not git("-C", top, "ls-tree", commit, "--", prefix.rstrip("/")):
         raise CompareError(f"`{prefix}` isn't in commit {commit[:12]}")
-    archive = git("-C", top, "archive", "--format=tar", commit, *(["--", prefix] if prefix else []))
     missed = []
-    # Beside the repository's own data, so that nothing is written elsewhere.
-    with tempfile.TemporaryDirectory(prefix="rattle-audit-", dir=folder) as d:
+
+    def fetch(d, where, wanted):
+        """Unpacks `where`, and returns the links that it has. `wanted` skips what the audit doesn't read."""
+        archive = git("-C", top, "--literal-pathspecs", "archive", "--format=tar", commit, *(["--", where] if where else []))
+        links = []
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             for member in tar:
                 name = member.name.rsplit("/", 1)[-1]
-                if not (name.endswith((".rt", ".rs", ".antt")) or name in ("BUILD", "BUILD.bazel") or member.issym()):
+                source = name.endswith((".rt", ".rs", ".antt")) or name in ("BUILD", "BUILD.bazel")
+                if member.isdir() or not (source or wanted or member.issym()):
                     continue
                 try:
                     tar.extract(member, d, filter="data")
                 except (tarfile.FilterError, OSError, KeyError):
-                    missed.append(f"{member.name}: a link out of the folder, so the older version lacks it")
+                    missed.append(f"{member.name}: a link out of the repository, so the older version lacks it")
+                    continue
+                if member.issym():
+                    links.append(Path(d, member.name))
+        return links
+
+    def target(d, link):
+        """What to fetch for a link to something that isn't unpacked: (path, whether it is a file), or None."""
+        path = Path(os.path.realpath(link))
+        if path.is_file() or not path.is_relative_to(d):
+            return None
+        parts = path.relative_to(d).parts
+        for n in range(1, len(parts) + 1):
+            part = "/".join(parts[:n])
+            listed = git("-C", top, "--literal-pathspecs", "ls-tree", commit, "--", part).decode(errors="replace")
+            if not listed:
+                return None
+            if listed.split()[1] != "tree":  # a file, or a link on the way
+                return part, True
+        return part, False
+
+    # Beside the repository's own data, so that nothing is written elsewhere.
+    with tempfile.TemporaryDirectory(prefix="rattle-audit-", dir=folder) as d:
+        d = os.path.realpath(d)
+        links, fetched = fetch(d, prefix, False), set()
+        while links:
+            link = links.pop()
+            while (found := target(d, link)) and found not in fetched:
+                fetched.add(found)
+                links += fetch(d, *found)
         yield Path(d, prefix), missed
 
 

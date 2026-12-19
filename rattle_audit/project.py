@@ -105,6 +105,10 @@ def read_crate(folder, base, shown_under=""):
         except (LexError, ValueError, OSError) as e:  # a UnicodeDecodeError is a ValueError
             crate.errors.append(f"{label(path)}: {e}")
 
+    for top in ("src", "specs", "lemmas", "proofs"):
+        for path in sorted([folder / top, *(folder / top).rglob("*")]):
+            if path.is_symlink() and path.is_dir():
+                crate.errors.append(f"{label(path)}: a link to a folder, which this tool doesn't follow")
     src = folder / "src"
     for path in sorted([*src.rglob("*.rt"), *src.rglob("*.rs")]):
         parts = path.relative_to(src).with_suffix("").parts

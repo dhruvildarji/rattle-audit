@@ -130,6 +130,34 @@ class Compare(unittest.TestCase):
                 self.assertEqual(status, 2)
                 self.assertIn("neither a folder nor a commit", err)
 
+    def test_git_follows_links_out_of_the_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            def git(*a):
+                subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a], check=True, capture_output=True)
+            git("init", "-q")
+            write(d, {"c/BUILD.bazel": BUILD["BUILD.bazel"], "c/src/lib.rt": "pub mod bits;\npub mod deep;\n",
+                      "far/bits.rt": "pub fn f() ensures { A × B } {}", "real/deep.rt": "pub fn g() ensures { C × D } {}"})
+            for link, to in (("c/src/bits.rt", "../../far/alias"), ("far/alias", "bits.rt"), ("via", "real"),
+                             ("c/src/deep.rt", "../../via/deep.rt"), ("c/src/gone.rt", "../../nowhere.rt")):
+                Path(d, link).symlink_to(to)
+            git("add", "."); git("commit", "-qm", "one")
+            status, out, err = run(Path(d, "c"), "--against", "HEAD", "--json")
+            self.assertEqual((json.loads(out)[0]["contracts"], err), ([], ""))
+            write(d, {"far/bits.rt": "pub fn f() ensures { A } {}", "real/deep.rt": "pub fn g() ensures { D } {}"})
+            for path in (Path(d, "c"), d):
+                status, out, err = run(path, "--against", "HEAD", "--strict", "--json")
+                found = json.loads(out)[0]
+                self.assertEqual((status, [(c["name"], c["verdict"]) for c in found["contracts"]], err),
+                                 (1, [("bits::f", "weaker"), ("deep::g", "weaker")], ""))
+
+    def test_a_linked_folder_is_not_left_out_in_silence(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, {"c/BUILD.bazel": BUILD["BUILD.bazel"], "c/src/lib.rt": "", "far/a.rt": ""})
+            Path(d, "c/src/far").symlink_to("../../far")
+            status, out, _ = run(Path(d, "c"), "--strict")
+            self.assertEqual(status, 1)
+            self.assertIn("a link to a folder", out)
+
 
 if __name__ == "__main__":
     unittest.main()
