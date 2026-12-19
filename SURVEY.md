@@ -46,5 +46,6 @@ Many helpers promise only what their callers need. In the ray tracer, `is_inside
 ## Limits
 
 - A refused change doesn't show that a contract is strong. Its proof may only be missing.
+- The numbers are from commit `a50eec6` of this tool. It has since learned to try more bodies that do no work, and to write some missing proofs, so it would find more survivors now.
 - Three crates are left out: `assuming` and `quadratic/solve`, whose `.dev` target didn't build, and `reports`, which has no one rule to pick. So are functions without an `ensures` of their own.
 - "Public" is `rattle-audit`'s reading of which contracts a person has to read. For a program whose `main` has a contract, that is `main` alone.

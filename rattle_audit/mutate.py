@@ -1,5 +1,6 @@
 """Breaks each function on purpose, and lists the wrong bodies that still meet its contract."""
 import argparse
+import contextlib
 import json
 import os
 import queue
@@ -13,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import proofs
 from .lex import lex
 from .project import Review, find_crates, read_crate
 from .source import Parser, line_of, squeeze
@@ -42,7 +44,9 @@ class Mutant:
     end: int
     text: str
     public: bool  # whether a person has to read its contract, as rattle-audit lists them
+    whole: bool = False  # whether it replaces the whole body
     status: str = ""
+    proof: str = ""  # what its proof needed, if not the crate's own proofs alone
 
     def apply(self, src):
         return src[: self.start] + self.text + src[self.end :]
@@ -54,9 +58,8 @@ def proof_name(f):
     return "-".join([*f.modules, *owner, f.name])
 
 
-def trivial(result):
+def constant(result):
     """Bodies that ignore the arguments."""
-    result = squeeze(result)
     if not result or result == "()":
         return [""]
     if result == "bool":
@@ -74,6 +77,33 @@ def trivial(result):
     return []
 
 
+LIST = re.compile(r"&(?:'\w+ )?(mut )?(?:\[(\w+)\]|Vec<(\w+)>)")
+
+
+def cheats(f):
+    """Whole bodies that do no work: they ignore the arguments, give one back, or fill with zeros."""
+    result = squeeze(f.result)
+    out = constant(result)
+    for p in f.params:
+        if not re.fullmatch(r"\w+", p.name):
+            continue
+        kind = squeeze(p.type)
+        if kind == result and (kind in INTS or kind == "bool"):
+            out.append(p.name)
+        elif result == f"Option<{kind}>" and kind in INTS:
+            out.append(f"Some({p.name})")
+        elif (m := LIST.fullmatch(kind)) and (item := m[2] or m[3]) in INTS:
+            if not m[1]:
+                for form in ("{}", "Some({})"):
+                    if result == form.replace("(", "<").replace(")", ">").replace("Some", "Option").format(f"Vec<{item}>"):
+                        out += [form.format(f"{p.name}.to_vec()"), form.format(f"vec![0; {p.name}.len()]")]
+            elif not result:
+                out.append(f"{p.name}.fill(0);")
+                if m[3]:
+                    out.append(f"{p.name}.clear();")
+    return out
+
+
 class Breaker:
     def __init__(self, src, rust_only):
         self.src = src
@@ -85,7 +115,7 @@ class Breaker:
         opening, closing = f.body
         found = []
         old = self.src[opening + 1 : closing].strip()
-        for body in trivial(f.result):
+        for body in cheats(f):
             if body != old:
                 found.append((opening + 1, closing, f" {body} " if body else "", f"the whole body is {body or 'empty'}"))
         first = next(i for i, t in enumerate(self.toks) if t.pos == opening)
@@ -170,7 +200,8 @@ def mutants(crate, only=()):
             made = squeeze(src[:start] + text + src[end:])
             if made not in seen:
                 seen.add(made)
-                found.append((path, Mutant(f.path, proof_name(f), f.file, line_of(src, start), what, start, end, text, id(f) in surface)))
+                whole = (start, end) == (f.body[0] + 1, f.body[1])
+                found.append((path, Mutant(f.path, proof_name(f), f.file, line_of(src, start), what, start, end, text, id(f) in surface, whole)))
     return found
 
 
@@ -203,17 +234,19 @@ def build_trial(workspace, target, bazel):
 class Worker:
     """A copy of what the trial reads, mostly links, so that a mutant never touches your files."""
 
-    def __init__(self, script, folder, limit):
-        self.limit = limit
+    def __init__(self, script, folder, limit, crate, place):
+        self.limit, self.crate = limit, crate
         shutil.copytree(f"{script}.runfiles", folder / "files", symlinks=True)
         self.root = folder / "files" / "_main"
         self.script = script
         self.state = folder / "state"
+        self.proofs = Path(place, "proofs")  # relative to the root
+        self.has_proofs = (self.root / self.proofs / "Lib.antt").is_file()
 
-    def trial(self, name):
+    def trial(self, name, *extra):
         env = {**os.environ, "RATTLE_DEV_STATE": str(self.state)}
         process = subprocess.Popen(
-            [self.script, "--only", name, "--no-callees"], cwd=self.root, env=env, text=True,
+            [self.script, "--only", name, "--no-callees", *extra], cwd=self.root, env=env, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             out, _ = process.communicate(timeout=self.limit)
@@ -223,16 +256,70 @@ class Worker:
             return TIMEOUT, ""
         return verdict(process.returncode, out), out
 
-    def try_mutant(self, relative, mutant):
-        place = self.root / relative
-        original = place.read_bytes()
-        broken = mutant.apply(place.read_text(encoding="utf-8"))
-        place.unlink()  # it may be a link to your file
-        place.write_text(broken, encoding="utf-8")
+    @contextlib.contextmanager
+    def files(self, changed):
+        """Puts other text in some files for a while."""
+        before = {}
         try:
-            return self.trial(mutant.name)[0]
+            for name, text in changed.items():
+                place = self.root / name
+                before[place] = place.read_bytes() if place.is_file() else None
+                place.parent.mkdir(parents=True, exist_ok=True)
+                place.unlink(missing_ok=True)  # it may be a link to your file
+                place.write_text(text, encoding="utf-8")
+            yield
         finally:
-            place.write_bytes(original)
+            for place, data in before.items():
+                place.unlink(missing_ok=True)
+                if data is not None:
+                    place.write_bytes(data)
+
+    def lemmas(self, texts, name=None):
+        """The files and arguments that add lemmas to the proofs, without those for `name`."""
+        old = {}
+        if self.has_proofs:
+            for path in (self.root / self.proofs).rglob("*.antt"):
+                old[path.relative_to(self.root)] = path.read_text(encoding="utf-8")
+        new = {p: proofs.without(t, name) for p, t in old.items()} if name else dict(old)
+        lib, args = self.proofs / "Lib.antt", []
+        named = []
+        for n, lemma in enumerate(texts):
+            module = f"{proofs.MODULE}-{n}"
+            file = self.proofs / f"{module}.antt"
+            new[file] = proofs.lemma_file(lemma, module)
+            args += ["--antt", f"{module}.antt={file}"]
+            named.append((module, lemma[1]))
+        if named:
+            new[lib] = proofs.with_lemmas(new.get(lib, ""), self.crate, named)
+            if not self.has_proofs:
+                args += ["--antt", f"Lib.antt={lib}"]
+        return {p: t for p, t in new.items() if old.get(p) != t}, args
+
+    def provable(self, name, lemmas):
+        """Those lemmas that Rattle proves, at most one for each spec. `name` is a function that proves."""
+        kept = {}
+        for lemma in lemmas:
+            if lemma[0] not in kept:
+                files, args = self.lemmas([lemma])
+                with self.files(files):
+                    if self.trial(name, *args)[0] == SURVIVED:
+                        kept[lemma[0]] = lemma
+        return list(kept.values())
+
+    def try_mutant(self, relative, mutant, lemmas=()):
+        broken = mutant.apply((self.root / relative).read_text(encoding="utf-8"))
+        with self.files({relative: broken}):
+            status = self.trial(mutant.name)[0]
+            if status != REFUSED or not mutant.whole:
+                return status, ""
+            # The proofs speak of the old body, so this refusal may say nothing about the new one.
+            for texts, why in (((), "without the old body's proofs"), (lemmas, "with a lemma by induction")):
+                files, args = self.lemmas(texts, mutant.name)
+                if files:
+                    with self.files(files):
+                        if self.trial(mutant.name, *args)[0] == SURVIVED:
+                            return SURVIVED, why
+            return status, ""
 
 
 def verdict(code, out):
@@ -242,12 +329,12 @@ def verdict(code, out):
     return REFUSED if "has goals that" in out or re.search(r"--> \S*proofs/", out) else BROKEN
 
 
-def test(found, workspace, script, jobs, limit, tell):
+def test(found, crate, place, workspace, script, jobs, limit, tell):
     """Sets each mutant's status. Returns the functions that don't prove as they are, with the output."""
     pool, unproved = queue.Queue(), {}
     with tempfile.TemporaryDirectory(prefix="rattle-mutate-") as folder:
         for n in range(min(jobs, max(1, len(found)))):
-            pool.put(Worker(script, Path(folder, str(n)), limit))
+            pool.put(Worker(script, Path(folder, str(n)), limit, crate, place))
 
         def borrow(job):
             worker = pool.get()
@@ -262,10 +349,14 @@ def test(found, workspace, script, jobs, limit, tell):
                 if status != SURVIVED:
                     unproved[name] = out.strip() or status
             ready = [(p, m) for p, m in found if m.name not in unproved]
+            filled = [m for _, m in ready if m.whole and re.search(r"fill\(0\)|vec!\[0;", m.text)]
+            lemmas = borrow(lambda w: w.provable(filled[0].name, proofs.candidates(crate))) if filled else []
 
             def one(job):
                 path, mutant = job
-                mutant.status = borrow(lambda w: w.try_mutant(Path(os.path.abspath(path)).relative_to(workspace), mutant))
+                useful = lemmas if mutant in filled else []
+                mutant.status, mutant.proof = borrow(
+                    lambda w: w.try_mutant(Path(os.path.abspath(path)).relative_to(workspace), mutant, useful))
                 tell(mutant)
 
             list(threads.map(one, ready))
@@ -321,7 +412,7 @@ def main(argv=None):
             target = f"//{'' if package == '.' else package}:{rules[0].name}"
         script = build_trial(workspace, target, args.bazel)
         tell = (lambda m: None) if args.json else (lambda m: print(".", end="", file=sys.stderr, flush=True))
-        unproved = test(found, workspace, script, max(1, args.jobs), args.timeout, tell)
+        unproved = test(found, crate, here.relative_to(workspace), workspace, script, max(1, args.jobs), args.timeout, tell)
     except (ToolError, OSError) as e:
         return fail(e)
     tried = [m for _, m in found if m.status]
@@ -329,7 +420,7 @@ def main(argv=None):
     if args.json:
         print(json.dumps({
             "target": target,
-            "mutants": [{k: getattr(m, k) for k in ("function", "file", "line", "what", "public", "status")} for m in tried],
+            "mutants": [{k: getattr(m, k) for k in ("function", "file", "line", "what", "public", "status", "proof")} for m in tried],
             "unproved": unproved}, indent=2, ensure_ascii=False))
     else:
         show(tried, survived, unproved)
@@ -350,7 +441,7 @@ def show(tried, survived, unproved):
         if group := [m for m in survived if m.public == public]:
             print(title)
             for m in group:
-                print(f"    {m.function}  {m.file}:{m.line}  {m.what}")
+                print(f"    {m.function}  {m.file}:{m.line}  {m.what}" + (f"  ({m.proof})" if m.proof else ""))
             print()
     print("FUNCTION: survived, refused, didn't compile, timed out")
     for name, group in functions.items():

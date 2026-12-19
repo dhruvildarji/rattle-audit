@@ -118,6 +118,43 @@ class Mutate(unittest.TestCase):
         self.assertEqual(got["mutants"], [])
         self.assertEqual(list(got["unproved"].values()), ["timeout"])
 
+    def test_a_stale_proof_does_not_refuse_a_whole_body(self):
+        """This trial refuses the new body as long as the old one's answer is there, and needs a lemma for zeros."""
+        trial = """#!/bin/sh
+if grep -q old_body c/src/lib.rt; then echo 'c passes its trial.'; exit; fi
+if grep -q f-loop c/proofs/Lib.antt; then echo ' --> c/proofs/Lib.antt:1:1'; exit 1; fi
+if grep -q to_vec c/src/lib.rt; then echo 'c passes its trial.'; exit; fi
+if grep -q zeros- c/proofs/Lib.antt && grep -q 'vec!' c/src/lib.rt; then echo 'c passes its trial.'; exit; fi
+echo 'error: `f` has goals that its tactic does not prove'; exit 1
+"""
+        with tempfile.TemporaryDirectory() as d:
+            files = {
+                "MODULE.bazel": "", "c/BUILD.bazel": 'rattle_library(name = "c")\n',
+                "c/src/lib.rt": "pub fn f(x: &[u8]) -> Vec<u8> ensures { specs.P result } { old_body(x) }",
+                "c/specs/Lib.antt": "pub P : List ℕ → Type 0\nP _ = ⊤\n",
+                "c/proofs/Lib.antt": "mod proofs where\nfrom Rattle.c.crate.needs use f-loop-goal\npub f-loop : f-loop-goal\nf-loop = grind\n"}
+            for name, text in files.items():
+                Path(d, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(d, name).write_text(text)
+            for name, text in {"bazel": BAZEL.replace("{root}", d), "out/x.dev": trial}.items():
+                Path(d, name).parent.mkdir(exist_ok=True)
+                Path(d, name).write_text(text)
+                Path(d, name).chmod(0o755)
+            for name in files:
+                if name.startswith("c/"):
+                    place = Path(d, "out/x.dev.runfiles/_main", name)
+                    place.parent.mkdir(parents=True, exist_ok=True)
+                    place.symlink_to(Path(d, name))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                mutate.main([str(Path(d, "c")), "--bazel", str(Path(d, "bazel")), "--json"])
+            got = {m["what"].split("body is ")[1]: (m["status"], m["proof"]) for m in json.loads(out.getvalue())["mutants"]}
+            self.assertEqual(got, {
+                "Vec::new()": ("refused", ""), "x.to_vec()": ("survived", "without the old body's proofs"),
+                "vec![0; x.len()]": ("survived", "with a lemma by induction")})
+            for name, text in files.items():
+                self.assertEqual(Path(d, name).read_text(), text)
+
 
 if __name__ == "__main__":
     unittest.main()
