@@ -1,0 +1,106 @@
+import contextlib, io, json, os, sys, tempfile, unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
+from rattle_audit import mutate
+from rattle_audit.project import read_crate
+
+# Stands in for Bazel. Its trial refuses a body without `keep`, and calls one with `0` a type error.
+BAZEL = """#!/bin/sh
+case "$1" in
+  build) exit 0;;
+  info) echo {root}/out;;
+  cquery) echo x.dev;;
+esac
+"""
+TRIAL = """#!/bin/sh
+case "$*" in *unready*) echo 'error: no such function'; exit 1;; esac
+if grep -q 'hang' c/src/lib.rt; then sleep 60; fi
+if ! grep -q keep c/src/lib.rt; then echo 'error: `f` has goals that its tactic does not prove'; exit 1; fi
+if grep -q '!=' c/src/lib.rt; then echo 'error: mismatched types'; exit 1; fi
+echo 'c passes its trial.'
+"""
+
+
+class Mutate(unittest.TestCase):
+    def crate(self, d, text, name="src/lib.rt"):
+        path = Path(d, "c", name)
+        path.parent.mkdir(parents=True)
+        path.write_text(text)
+        Path(d, "c", "BUILD.bazel").write_text('rattle_library(name = "c")\n')
+        return Path(d, "c")
+
+    def edits(self, text):
+        with tempfile.TemporaryDirectory() as d:
+            root = self.crate(d, text)
+            found = mutate.mutants(read_crate(root, root))
+            return {m.what: m.apply(text) for _, m in found}
+
+    def test_operators_literals_and_tests(self):
+        got = self.edits("fn f(a: u8) -> u64 ensures { result ≡ 1 } { if a < 10 { x + a } else { y } }")
+        self.assertEqual(set(got), {
+            "the whole body is 0", "the whole body is 1", "`<` is `<=`", "`10` is `11`", "`10` is `9`", "`+` is `-`", "`if a < 10` is negated"})
+        self.assertIn("if !(a < 10) {", got["`if a < 10` is negated"])
+
+    def test_statements(self):
+        got = self.edits("fn f(v: &mut V) ensures { v.new ≡ a } { let n = g(); v.push(n); while h() { v.pop(); } if c() { k(); } else { l(); } }")
+        self.assertEqual({w for w in got if w.startswith("without")}, {
+            "without `v.push(n);`", "without `while h() { v.pop(); }`", "without `v.pop();`",
+            "without `if c() { k(); } else { l(); }`", "without `k();`", "without `l();`"})
+
+    def test_what_is_no_operator_stays(self):
+        got = self.edits("fn f(p: &P) -> T ensures { result ≡ a } { let g: Vec<u8> = h(|x| *x, &y, -z, p.0); prove! { 1 < 2 }; match p { _ if q => 'a', w => r(w) } }")
+        self.assertEqual(got, {})
+
+    def test_the_last_value_is_not_deleted(self):
+        got = self.edits("fn f(a: T) -> T ensures { result ≡ a } { if let Some(b) = a { b } else { c } }")
+        self.assertEqual(got, {})
+
+    def test_only_functions_with_an_ensures(self):
+        self.assertEqual(self.edits("fn f() -> bool { true } #[test] fn g() -> bool ensures { ⊤ } { true }"), {})
+
+    def test_inner_functions_are_their_own(self):
+        got = self.edits("fn f() -> T ensures { ⊤ } { fn g() -> T { a + b } g() }")
+        self.assertEqual(got, {})
+
+    def test_names(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self.crate(d, "impl<T> Set<T> { fn add(&mut self) ensures { ⊤ } { g(); } }", "src/m.rt")
+            (root / "src/lib.rt").write_text("mod m;")
+            self.assertEqual({m.name for _, m in mutate.mutants(read_crate(root, root))}, {"m-impl-Set-add"})
+
+    def run_with(self, text, *flags):
+        with tempfile.TemporaryDirectory() as d:
+            root = self.crate(d, text)
+            Path(d, "MODULE.bazel").touch()
+            files = Path(d, "out/x.dev.runfiles/_main/c/src")
+            files.mkdir(parents=True)
+            (files / "lib.rt").symlink_to(root / "src/lib.rt")
+            for path, script in (Path(d, "bazel"), BAZEL.format(root=d)), (Path(d, "out/x.dev"), TRIAL):
+                path.write_text(script)
+                path.chmod(0o755)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.status = mutate.main([str(root), "--bazel", str(Path(d, "bazel")), "--json", *flags])
+            self.assertEqual((root / "src/lib.rt").read_text(), text)
+            return json.loads(out.getvalue())
+
+    def test_statuses(self):
+        got = self.run_with("fn f() ensures { ⊤ } { keep(); drop(a == b); other(); }", "--strict")
+        self.assertEqual({m["what"]: m["status"] for m in got["mutants"]}, {
+            "the whole body is empty": "refused", "without `keep();`": "refused", "without `drop(a == b);`": "survived",
+            "`==` is `!=`": "broken", "without `other();`": "survived"})
+        self.assertEqual(self.status, 1)
+
+    def test_function_that_does_not_prove_is_skipped(self):
+        got = self.run_with("fn unready() ensures { ⊤ } { keep(); }")
+        self.assertEqual((got["mutants"], list(got["unproved"]), self.status), ([], ["unready"], 2))
+
+    def test_timeout(self):
+        got = self.run_with("fn f() ensures { ⊤ } { keep(); if a { hang(); } }", "--timeout", "0.5")
+        self.assertEqual(got["mutants"], [])
+        self.assertEqual(list(got["unproved"].values()), ["timeout"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,18 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Cmp use IsSorted, nat_cmp
+from Rattle.demo.specs use Sorted
+from RattleGenerated.Prelude use List, [], refl, ℕ, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+
+-- The library says that each item is at most all later ones, and `Sorted` asks about neighbors.
+pub sorted_neighbors : (xs : List ℕ) → IsSorted nat_cmp xs → Sorted xs
+sorted_neighbors [] _ = tt
+sorted_neighbors (x ∷ []) _ = tt
+sorted_neighbors (x ∷ y ∷ rest) h =
+    (grind (h 0 1 x y omega refl refl),
+     sorted_neighbors (y ∷ rest) (λ i j a b before at_i at_j. h (suc i) (suc j) a b (omega before) at_i at_j))
+
+pub ruleset default_tactic = (auto, sorted_neighbors)

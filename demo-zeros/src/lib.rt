@@ -1,0 +1,8 @@
+//! A wrong `sort` that Rattle proves, since `demo`'s contract never says that the items stay.
+
+#[total]
+pub fn sort(items: &mut [u32])
+    ensures { specs.Sorted items.new }
+{
+    items.fill(0);
+}

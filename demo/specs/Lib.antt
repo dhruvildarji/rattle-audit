@@ -1,4 +1,4 @@
-from RattleGenerated.Prelude use List, [], ℕ, ⊤, ◌×◌, ◌≤◌, ◌∷◌
+from RattleGenerated.Prelude use List, [], ℕ, ⊤, ◌≤◌, ◌∷◌
 
 -- Each number is at most the next.
 abbrev pub Sorted : List ℕ → Type 0

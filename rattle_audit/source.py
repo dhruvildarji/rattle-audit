@@ -35,6 +35,7 @@ class Function:
     safe: bool = False
     test: bool = False
     words: set = field(default_factory=set)
+    body: tuple = ()  # the positions of its braces, if it has a body
 
     def of(self, word):
         return [c for c in self.clauses if c.word == word]
@@ -318,7 +319,8 @@ class Parser:
             line_of(self.src, toks[i].pos), self.text(start, sig_end), params, result, clauses, list(attrs),
             scope.get("public", public), modules, owner, scope.get("trait", ""),
             scope.get("in_trait", False), scope.get("foreign", ""), "safe" in prefix, test,
-            {t.text for t in toks[i + 2 : sig_end] if t.kind == "id"})
+            {t.text for t in toks[i + 2 : sig_end] if t.kind == "id"},
+            (toks[stop].pos, toks[self.close[stop]].pos) if self.is_at(stop, "{") else ())
         self.out.functions.append(function)
         if self.is_at(stop, "{"):
             # Items inside a body are private to it.

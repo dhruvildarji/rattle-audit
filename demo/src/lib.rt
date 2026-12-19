@@ -1,4 +1,4 @@
-//! Contracts that are weaker than they look. It shows what `rattle-audit` reports, and was never compiled.
+//! Contracts that are weaker than they look. Rattle proves all of them.
 
 #![total]
 
@@ -8,7 +8,7 @@ unsafe extern "C" {
     safe fn read_clock() -> u64;
 }
 
-/// Filling the slice with zeros would meet this.
+/// Filling the slice with zeros would meet this, as `demo-zeros` proves.
 pub fn sort(items: &mut [u32])
     ensures { specs.Sorted items.new }
 {
