@@ -10,9 +10,10 @@ Unofficial, and not affiliated with Anthropic. Written against Rattle's commit `
 ./rattle-audit CRATE --full                          # print the text to read, and not only where it is
 ./rattle-audit CRATE --strict                        # for CI: exit with 1 on a warning
 ./rattle-audit CRATE --against main                  # what a change does to the promises
+./rattle-audit CRATE --against main --prove          # and have Rattle judge the reworded ones
 ```
 
-`--all` adds internal functions, `--notes` lists the notes, `--ignore CHECK` leaves out a check, and `--json` is for programs. It needs Python 3.10 or later and nothing else. It only reads files, and needs no Rattle compiler, unlike [`rattle-mutate`](#breaking-code-on-purpose).
+`--all` adds internal functions, `--notes` lists the notes, `--ignore CHECK` leaves out a check, and `--json` is for programs. It needs Python 3.10 or later and nothing else. Without `--prove` it only reads files, and needs no Rattle compiler, unlike [`rattle-mutate`](#breaking-code-on-purpose).
 
 ## What it prints
 
@@ -30,6 +31,25 @@ Unofficial, and not affiliated with Anthropic. Written against Rattle's commit `
 - what is newly trusted without proof, and new warnings
 
 Moving code, renaming a clause, reordering claims and editing comments or bodies are no change. With `--strict` it exits with 1 if a person should look, and contracts that only got stronger pass. It sees a change in another crate's definitions only if that crate is in the folder that it compares, since `--deps` gives both sides the same files.
+
+### Asking Rattle about a reworded contract
+
+Text can't tell whether `2 * n` promises as much as `n + n`. With `--prove`, Rattle can. A caller is proved from the contract of what it calls, and never from its body. So the tool writes a function that has the old contract and only calls the new function, as here for `f`:
+
+```rattle
+fn rattle_old_f(n: u8) -> u32 ensures { result ≡ 2 * n } { f(n) }
+```
+
+| It says | That means |
+|---|---|
+| **reworded** | Rattle proves it. The new contract covers the old one, and `--strict` lets it pass. |
+| **can't show that the old contract still holds** | Something may be lost, or only a proof is missing. If the solver suggests values, try them, since it may lack a fact. |
+| **not checked** | There was no question to ask, and it says why. |
+
+- It needs Bazel, a built Rattle compiler and new code that proves. Like `rattle-mutate`, it works on a copy and runs the trial, which is no verdict.
+- It doesn't ask if a definition, type or import that the old contract rests on changed too, since the old text may mean something else now. It can't see such a change in a library that it doesn't compare.
+- It skips methods of trait impls.
+- A claim that follows only by induction gets "can't show", as when Base64's `length` is dropped but its exact spec stays.
 
 ### On GitHub
 
@@ -87,10 +107,10 @@ SURVIVED: the contract allows each of these bodies too
 
 ## What `rattle-audit` can't do
 
-- **It doesn't prove or build anything.** A clean report doesn't mean that the proofs pass.
+- **It doesn't prove or build anything,** except with `--prove`. A clean report doesn't mean that the proofs pass.
 - **A warning is a hint.** `old-forgotten` is wrong for a function that only fills an output buffer, for example.
 - **No warning doesn't mean that a contract is right.** It covers a few of the documented traps.
-- **"Stronger" and "weaker" go by text.** It splits `A × B` into claims and doesn't know what they mean, so a claim that is stated another way is `changed`.
+- **"Stronger" and "weaker" go by text.** It splits `A × B` into claims and doesn't know what they mean, so a claim that is stated another way is `changed`, unless `--prove` settles it.
 - **It reads text, and doesn't resolve names as the compiler does.** It doesn't expand macros, evaluate `cfg`, or read build macros. It says which names it couldn't find.
 - **It isn't for hostile code,** which can hide things from it.
 

@@ -14,13 +14,19 @@ def parse_args(argv):
     p.add_argument("path", type=Path, help="a crate, or a folder of crates")
     p.add_argument("--deps", type=Path, action="append", default=[], metavar="DIR", help="follow definitions into the crates below this folder, such as rattle/library")
     p.add_argument("--against", metavar="OLD", help="compare with an older version: a git commit, branch or tag, or a folder")
+    p.add_argument("--prove", action="store_true", help="with --against, ask Rattle whether a changed contract still covers the old one. This needs Bazel and a built Rattle compiler")
+    p.add_argument("--bazel", default="bazel", help="the bazel to run for --prove")
+    p.add_argument("--timeout", type=float, default=300, metavar="SECONDS", help="for each contract with --prove (default: 300)")
     p.add_argument("--full", action="store_true", help="print the whole text of each item to review")
     p.add_argument("--all", action="store_true", help="review every function, and not only the public surface")
     p.add_argument("--notes", action="store_true", help="also list each note, and not only their number")
     p.add_argument("--ignore", action="append", default=[], metavar="CHECK", choices=sorted(checks.ABOUT), help="leave out a check")
     p.add_argument("--strict", action="store_true", help="exit with 1 if there is a warning or an unreadable file or, with --against, a change that a person should look at")
     p.add_argument("--json", action="store_true", help="print JSON")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.prove and args.against is None:
+        p.error("--prove needs --against")
+    return args
 
 
 def audit(path, args):
@@ -113,6 +119,8 @@ def against(results, args):
                 print("rattle-audit: neither version has a crate", file=sys.stderr)
                 return 2
             found = compare.compare(old, results)
+            if args.prove:
+                compare.ask_rattle(found, old, results, args.bazel, args.timeout)
     except compare.CompareError as e:
         print(f"rattle-audit: {e}", file=sys.stderr)
         return 2

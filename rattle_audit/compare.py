@@ -9,11 +9,11 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import antt, checks
+from . import antt, checks, inclusion
 from .lex import blank_comments
 from .project import contract_text
 
-WEAKER, CHANGED, STRONGER = "weaker", "changed", "stronger"
+WEAKER, CHANGED, STRONGER, REWORDED = "weaker", "changed", "stronger", "reworded"
 
 
 class CompareError(Exception):
@@ -27,6 +27,11 @@ class Change:
     line: int
     verdict: str
     reasons: list  # (verdict, text)
+    old: object = None
+    new: object = None
+    marks: dict = None  # the old function's
+    proved: str = ""  # what Rattle says, if it was asked
+    detail: str = ""
 
 
 @dataclass
@@ -59,7 +64,7 @@ class Comparison:
     @property
     def needs_review(self):
         return bool(
-            self.status != "both" or any(c.verdict != STRONGER for c in self.contracts) or self.meanings or self.trust
+            self.status != "both" or any(c.verdict not in (STRONGER, REWORDED) for c in self.contracts) or self.meanings or self.trust
             or self.removed or self.cites or self.unreadable or any(f.severity == checks.WARNING for f in self.warnings))
 
 
@@ -235,7 +240,7 @@ def compare_function(old, old_crate, new, new_crate):
     kinds = {v for v, _ in reasons}
     verdict = WEAKER if WEAKER in kinds else CHANGED if CHANGED in kinds else STRONGER
     order = [WEAKER, CHANGED, STRONGER]
-    return Change(new.path, new.file, new.line, verdict, sorted(reasons, key=lambda r: order.index(r[0])))
+    return Change(new.path, new.file, new.line, verdict, sorted(reasons, key=lambda r: order.index(r[0])), old, new, before)
 
 
 # A crate
@@ -333,7 +338,26 @@ def compare(old, new):
     return out
 
 
+def ask_rattle(found, old, new, bazel, limit):
+    """Has Rattle prove, where it can, that a contract whose text changed still covers the old one."""
+    before, after = inclusion.Meanings(old), inclusion.Meanings(new)
+    reviews, crates = {r[0].shown: r[1] for r in old}, {r[0].shown: r[0] for r in new}
+    for c in found:
+        changes = [x for x in c.contracts if x.verdict in (WEAKER, CHANGED)]
+        if c.status == "both" and changes:
+            inclusion.prove(changes, crates[c.path], crates[c.path].root, reviews[c.path], before, after, bazel, limit)
+        for x in changes:
+            if x.proved == inclusion.COVERED:
+                x.verdict = REWORDED
+
+
 # Printing
+
+def opinion(x):
+    if x.proved == inclusion.OPEN:
+        return "Rattle can't show that the old contract still holds" + (f". Its solver suggests {x.detail}" if x.detail else "")
+    return f"not checked with Rattle: {x.detail}" if x.proved == inclusion.UNCHECKED else ""
+
 
 def show(c):
     print(f"{c.crate} ({c.path})")
@@ -347,6 +371,7 @@ def show(c):
     titles = {
         WEAKER: "WEAKER: these promise less than before",
         CHANGED: "CHANGED: text can't show whether these promise more or less",
+        REWORDED: "REWORDED: Rattle shows that these still promise all that they did",
         STRONGER: "STRONGER",
     }
     for verdict, title in titles.items():
@@ -356,7 +381,9 @@ def show(c):
         for x in some:
             print(f"    {x.name}  {x.file}:{x.line}")
             for v, text in x.reasons:
-                print(f"        {text}" + (f"  ({v})" if v != verdict else ""))
+                print(f"        {text}" + (f"  ({v})" if v != verdict and verdict != REWORDED else ""))
+            if said := opinion(x):
+                print(f"        {said}")
     if c.meanings:
         print("\n  NEW MEANING: contracts rest on these, so they may say something else with no edit of their own")
     for m in c.meanings:
@@ -387,6 +414,7 @@ def as_json(c):
     return {
         "crate": c.crate, "path": c.path, "status": c.status, "needs_review": c.needs_review,
         "contracts": [{"name": x.name, "file": x.file, "line": x.line, "verdict": x.verdict,
+                       "proved": x.proved, "detail": x.detail,
                        "reasons": [{"verdict": v, "text": t} for v, t in x.reasons]} for x in c.contracts],
         "meanings": [vars(m) for m in c.meanings],
         **{key: [{"what": a, "where": b, "detail": d} for a, b, d in getattr(c, key)] for key in ("trust", "untrusted", "removed", "added", "cites")},

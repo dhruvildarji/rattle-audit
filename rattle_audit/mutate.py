@@ -231,6 +231,20 @@ def build_trial(workspace, target, bazel):
     return Path(run([bazel, "info", "execution_root"], workspace)) / files[0]
 
 
+def locate(folder, crate, target, bazel):
+    """The workspace of a crate, its target, its place in the workspace and its trial."""
+    here = Path(os.path.abspath(folder))  # links stay, since Bazel goes by their own paths
+    workspace = workspace_of(here)
+    place = here.relative_to(workspace)
+    if not target:
+        rules = [r for r in crate.rules if r.kind in ("rattle_library", "rattle_binary")]
+        rules = rules or [r for r in crate.rules if r.name == crate.name]  # a macro that makes one
+        if len(rules) != 1:
+            raise ToolError("say which rule to prove with --target")
+        target = f"//{'' if place == Path() else place.as_posix()}:{rules[0].name}"
+    return workspace, target, place, build_trial(workspace, target, bazel)
+
+
 class Worker:
     """A copy of what the trial reads, mostly links, so that a mutant never touches your files."""
 
@@ -400,19 +414,9 @@ def main(argv=None):
         return 0
 
     try:
-        here = Path(os.path.abspath(args.path))  # links stay, since Bazel goes by their own paths
-        workspace = workspace_of(here)
-        target = args.target
-        if not target:
-            rules = [r for r in crate.rules if r.kind in ("rattle_library", "rattle_binary")]
-            rules = rules or [r for r in crate.rules if r.name == crate.name]  # a macro that makes one
-            if len(rules) != 1:
-                return fail("say which rule to prove with --target")
-            package = here.relative_to(workspace).as_posix()
-            target = f"//{'' if package == '.' else package}:{rules[0].name}"
-        script = build_trial(workspace, target, args.bazel)
+        workspace, target, place, script = locate(args.path, crate, args.target, args.bazel)
         tell = (lambda m: None) if args.json else (lambda m: print(".", end="", file=sys.stderr, flush=True))
-        unproved = test(found, crate, here.relative_to(workspace), workspace, script, max(1, args.jobs), args.timeout, tell)
+        unproved = test(found, crate, place, workspace, script, max(1, args.jobs), args.timeout, tell)
     except (ToolError, OSError) as e:
         return fail(e)
     tried = [m for _, m in found if m.status]

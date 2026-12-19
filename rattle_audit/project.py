@@ -80,8 +80,9 @@ def find_crates(root):
     """Each folder at or below root that has a crate's root file."""
     found = []
     for folder in sorted([root, *(p for p in root.rglob("*") if p.is_dir())]):
-        if SKIP & set(folder.relative_to(root).parts):
-            continue
+        parts = folder.relative_to(root).parts
+        if SKIP & set(parts) or any(p.startswith("bazel-") and root.joinpath(*parts[: n + 1]).is_symlink() for n, p in enumerate(parts)):
+            continue  # `bazel-NAME` links to a build's copy of everything
         if any((folder / "src" / f).is_file() for f in ("lib.rt", "main.rt", "lib.rs", "main.rs")):
             found.append(folder)
     return found
@@ -230,12 +231,12 @@ class Review:
 
     def affected(self, name):
         """The contracts that rest on a definition, by way of others or not."""
-        seen, queue = {name}, [name]
+        seen, queue = set(), [name]  # a function may share the definition's name
         while queue:
             new = self.cited_by.get(queue.pop(), set()) - seen
             seen |= new
             queue += new
-        return sorted({f.path for f in self.surface if f.path in seen and f.path != name})
+        return sorted({f.path for f in self.surface if f.path in seen})
 
     def file_scope(self, file):
         imports = next(([antt.parse_imports(t) for t in s.imports] for s in self.crate.sources if s.file == file), [])

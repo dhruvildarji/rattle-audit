@@ -37,6 +37,7 @@ class Function:
     words: set = field(default_factory=set)
     header: str = ""  # an impl's header as proofs name it: `Clone-for-Vec-T`
     body: tuple = ()  # the positions of its braces, if it has a body
+    source: str = ""  # its header from `fn` on, with its clauses, as written
 
     def of(self, word):
         return [c for c in self.clauses if c.word == word]
@@ -68,6 +69,8 @@ class Source:
     mods: dict = field(default_factory=dict)  # module path -> is it `pub`
     exported: set = field(default_factory=set)  # names that a `pub use` gives
     globbed: set = field(default_factory=set)  # modules that a `pub use m::*` gives
+    uses: set = field(default_factory=set)  # its `use` lines
+    aliases: dict = field(default_factory=dict)  # `type NAME = ..;` outside impls -> its text
     macros: list = field(default_factory=list)  # (name, line) of macros that write contracts
 
 
@@ -192,8 +195,12 @@ class Parser:
                 if any(b.kind == "clause" and b.word in ("requires", "ensures") for b in body) and not is_test:
                     self.out.macros.append((toks[i + 2].text, line_of(self.src, t.pos)))
                 after = self.close[brace] + 1
+            elif t.text == "type" and named and before in ITEM_STARTS and not scope:
+                after = self.semicolon(i, end) + 1
+                self.out.aliases[toks[i + 1].text] = self.text(i, after - 1)
             elif t.text == "use" and before in ITEM_STARTS:
                 stop = self.semicolon(i, end)
+                self.out.uses.add(self.text(i, stop))
                 if public:
                     self.reexport(i + 1, stop)
                 after = stop + 1
@@ -323,7 +330,8 @@ class Parser:
             scope.get("public", public), modules, owner, scope.get("trait", ""),
             scope.get("in_trait", False), scope.get("foreign", ""), "safe" in prefix, test,
             {t.text for t in toks[i + 2 : sig_end] if t.kind == "id"},
-            scope.get("header", ""), (toks[stop].pos, toks[self.close[stop]].pos) if self.is_at(stop, "{") else ())
+            scope.get("header", ""), (toks[stop].pos, toks[self.close[stop]].pos) if self.is_at(stop, "{") else (),
+            self.src[toks[i].pos : toks[stop].pos] if stop < len(toks) else "")
         self.out.functions.append(function)
         if self.is_at(stop, "{"):
             # Items inside a body are private to it.

@@ -158,6 +158,18 @@ class Compare(unittest.TestCase):
             self.assertEqual(status, 1)
             self.assertIn("a link to a folder", out)
 
+    def test_a_definition_affects_a_function_of_its_own_name(self):
+        code = "pub fn encode() ensures { specs.encode } {}"
+        c = self.both({"src/lib.rt": code, "specs/Lib.antt": "pub encode : Type 0\nencode = A\n"},
+                      {"src/lib.rt": code, "specs/Lib.antt": "pub encode : Type 0\nencode = B\n"})
+        self.assertEqual(c["meanings"][0]["affects"], ["encode"])
+
+    def test_a_build_is_no_crate(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, {"out/c/src/lib.rt": "", "p/src/lib.rt": "", "p/BUILD.bazel": BUILD["BUILD.bazel"], "p/bazel-real/src/lib.rt": ""})
+            Path(d, "p/bazel-p").symlink_to("../out/c")
+            self.assertEqual([c["path"] for c in json.loads(run(Path(d, "p"), "--json")[1])], [".", "bazel-real"])
+
 
 if __name__ == "__main__":
     unittest.main()
