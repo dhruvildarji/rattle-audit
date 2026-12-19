@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .lex import lex
-from .project import find_crates, read_crate
+from .project import Review, find_crates, read_crate
 from .source import Parser, line_of, squeeze
 
 SURVIVED, REFUSED, BROKEN, TIMEOUT = "survived", "refused", "broken", "timeout"
@@ -41,6 +41,7 @@ class Mutant:
     start: int
     end: int
     text: str
+    public: bool  # whether a person has to read its contract, as rattle-audit lists them
     status: str = ""
 
     def apply(self, src):
@@ -48,10 +49,8 @@ class Mutant:
 
 
 def proof_name(f):
-    """What the prover calls a function: `m::f` is `m-f`, and a method is `m-impl-Type-f`."""
-    owner = []
-    if f.owner:
-        owner = ["impl", *([f.trait, "for"] if f.trait else []), f.owner]
+    """What the prover calls a function: `m::f` is `m-f`, and a method is `m-impl-Type-T-f`."""
+    owner = ["impl", f.header] if f.header else [f.owner] if f.owner else []
     return "-".join([*f.modules, *owner, f.name])
 
 
@@ -155,6 +154,7 @@ def shorten(text, most=60):
 def mutants(crate, only=()):
     """The mutants of each function whose own text has an `ensures`, and the functions that were left out."""
     found, sources = [], {}
+    surface = {id(f) for f in Review(crate, {crate.name: crate}).surface}
     bodies = [f for f in crate.functions if f.body and not f.test]
     for f in bodies:
         if not f.of("ensures") or (only and not any(f.path.startswith(o) for o in only)):
@@ -170,7 +170,7 @@ def mutants(crate, only=()):
             made = squeeze(src[:start] + text + src[end:])
             if made not in seen:
                 seen.add(made)
-                found.append((path, Mutant(f.path, proof_name(f), f.file, line_of(src, start), what, start, end, text)))
+                found.append((path, Mutant(f.path, proof_name(f), f.file, line_of(src, start), what, start, end, text, id(f) in surface)))
     return found
 
 
@@ -265,7 +265,7 @@ def test(found, workspace, script, jobs, limit, tell):
 
             def one(job):
                 path, mutant = job
-                mutant.status = borrow(lambda w: w.try_mutant(path.resolve().relative_to(workspace), mutant))
+                mutant.status = borrow(lambda w: w.try_mutant(Path(os.path.abspath(path)).relative_to(workspace), mutant))
                 tell(mutant)
 
             list(threads.map(one, ready))
@@ -309,13 +309,15 @@ def main(argv=None):
         return 0
 
     try:
-        workspace = workspace_of(args.path.resolve())
+        here = Path(os.path.abspath(args.path))  # links stay, since Bazel goes by their own paths
+        workspace = workspace_of(here)
         target = args.target
         if not target:
             rules = [r for r in crate.rules if r.kind in ("rattle_library", "rattle_binary")]
+            rules = rules or [r for r in crate.rules if r.name == crate.name]  # a macro that makes one
             if len(rules) != 1:
                 return fail("say which rule to prove with --target")
-            package = args.path.resolve().relative_to(workspace).as_posix()
+            package = here.relative_to(workspace).as_posix()
             target = f"//{'' if package == '.' else package}:{rules[0].name}"
         script = build_trial(workspace, target, args.bazel)
         tell = (lambda m: None) if args.json else (lambda m: print(".", end="", file=sys.stderr, flush=True))
@@ -327,7 +329,7 @@ def main(argv=None):
     if args.json:
         print(json.dumps({
             "target": target,
-            "mutants": [{k: getattr(m, k) for k in ("function", "file", "line", "what", "status")} for m in tried],
+            "mutants": [{k: getattr(m, k) for k in ("function", "file", "line", "what", "public", "status")} for m in tried],
             "unproved": unproved}, indent=2, ensure_ascii=False))
     else:
         show(tried, survived, unproved)
@@ -341,13 +343,15 @@ def show(tried, survived, unproved):
     functions = {}
     for m in tried:
         functions.setdefault(m.function, []).append(m)
-    if survived:
-        print("SURVIVED: the contract allows each of these bodies too")
-        for name, group in functions.items():
+    for public, title in (
+        (True, "SURVIVED: the contract allows each of these bodies too"),
+        (False, "SURVIVED IN INTERNAL FUNCTIONS, whose callers are proved from the same contracts"),
+    ):
+        if group := [m for m in survived if m.public == public]:
+            print(title)
             for m in group:
-                if m.status == SURVIVED:
-                    print(f"    {name}  {m.file}:{m.line}  {m.what}")
-        print()
+                print(f"    {m.function}  {m.file}:{m.line}  {m.what}")
+            print()
     print("FUNCTION: survived, refused, didn't compile, timed out")
     for name, group in functions.items():
         counts = [sum(m.status == s for m in group) for s in (SURVIVED, REFUSED, BROKEN, TIMEOUT)]

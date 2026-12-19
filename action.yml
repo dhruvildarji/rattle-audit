@@ -1,0 +1,40 @@
+name: rattle-audit
+description: Reports which promises of a Rattle project a pull request weakens. It reads text, and needs no Rattle compiler.
+inputs:
+  path:
+    description: A crate, or a folder of crates
+    default: .
+  against:
+    description: The commit, branch or tag to compare with. By default, the pull request's base, or else the commit before the push.
+    default: ${{ github.event.pull_request.base.sha || github.event.before }}
+  strict:
+    description: Whether to fail if a person should look at a change
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        AUDIT: ${{ github.action_path }}/rattle-audit
+        AUDIT_PATH: ${{ inputs.path }}
+        AGAINST: ${{ inputs.against }}
+        STRICT: ${{ inputs.strict }}
+      run: |
+        set -uo pipefail
+        if ! git rev-parse --quiet --verify --end-of-options "$AGAINST^{commit}" > /dev/null; then
+          echo "::error::rattle-audit: the commit to compare with isn't here. Give actions/checkout 'fetch-depth: 0', or set 'against'."
+          exit 2
+        fi
+        flags=()
+        [ "$STRICT" != true ] || flags+=(--strict)
+        report=$RUNNER_TEMP/rattle-audit.txt
+        # The report quotes the code, which must not give the runner commands.
+        token=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+        echo "::stop-commands::$token"
+        sh "$AUDIT" "$AUDIT_PATH" "--against=$AGAINST" "${flags[@]}" 2>&1 | tee "$report"
+        status=${PIPESTATUS[0]}
+        echo "::$token::"
+        # Indented text can't end the block, whatever a contract says.
+        { echo "### rattle-audit"; echo; head -c 900000 "$report" | sed 's/^/    /'; } >> "$GITHUB_STEP_SUMMARY"
+        [ "$status" != 1 ] || echo "::error::rattle-audit: a promise got weaker or changed, so a person should read the report."
+        exit "$status"

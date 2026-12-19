@@ -31,6 +31,29 @@ Unofficial, and not affiliated with Anthropic. Written against Rattle's commit `
 
 Moving code, renaming a clause, reordering claims and editing comments or bodies are no change. With `--strict` it exits with 1 if a person should look, and contracts that only got stronger pass. It sees a change in another crate's definitions only if that crate is in the folder that it compares, since `--deps` gives both sides the same files.
 
+### On GitHub
+
+This checks each pull request, and fails if a person should look at a change to a promise. It needs no Rattle compiler.
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dhruvildarji/rattle-audit@main
+        with:
+          path: .           # a crate, or a folder of crates
+          strict: "true"    # "false" only reports
+```
+
+The report is in the job's summary. A pull request's author can change the workflow itself, so protect that file too.
+
 ## Breaking code on purpose
 
 `rattle-mutate` changes one thing at a time in each function that has an `ensures`: it swaps an operator, changes a number, negates an `if`, deletes a statement, or returns a constant. Then it asks Rattle to prove the result. If that works, the contract allows the wrong code too.
@@ -51,11 +74,13 @@ SURVIVED: the contract allows each of these bodies too
     contains  src/lib.rt:28  the whole body is false
 ```
 
-- **A survivor isn't always a problem.** The change may make no difference, as with `<=` in `cap`, or the contract may leave that choice open on purpose.
+- **A survivor isn't always a problem.** The change may make no difference, as with `<=` in `cap`, or the contract may leave that choice open on purpose. Survivors in internal functions come last, since the proofs check whether their contracts are enough for their callers.
 - **A refused change doesn't show that the contract is strong.** It may only lack a proof. `demo`'s `sort` has no survivors, but `demo-zeros` proves that filling the slice with zeros meets its contract. That took a lemma by hand.
 - It tries a change with the crate's own proofs and `NAME.dev`, which is a trial and no verdict. To be sure of a survivor, build it.
 - It skips functions without an `ensures` of their own, such as an impl's methods that get theirs from the trait, and those that don't prove to begin with.
 - It works on a copy, and never edits your files.
+
+[SURVEY.md](SURVEY.md) has what it found in Rattle's own examples, such as a proved compressor that no longer compresses.
 
 ## What `rattle-audit` can't do
 

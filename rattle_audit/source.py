@@ -35,6 +35,7 @@ class Function:
     safe: bool = False
     test: bool = False
     words: set = field(default_factory=set)
+    header: str = ""  # an impl's header as proofs name it: `Clone-for-Vec-T`
     body: tuple = ()  # the positions of its braces, if it has a body
 
     def of(self, word):
@@ -272,6 +273,8 @@ class Parser:
                 break
         trait = self.last_name(first, split) if split else ""
         owner = self.last_name(split + 1 if split else first, where)
+        header = "-".join(t.text.lstrip("'") for t in self.toks[first:where]
+                          if t.kind in ("id", "life", "num") and t.text not in ("_", "'_"))
         close = self.close[stop]
         ghosts, j = [], stop + 1
         while j < close:
@@ -280,7 +283,7 @@ class Parser:
             j = self.close.get(j, j) + 1
         if ghosts:
             self.item("impl", owner, i, stop, True, modules, {}, test, ghosts)
-        self.walk(stop + 1, close, modules, {"owner": owner, "trait": trait}, test)
+        self.walk(stop + 1, close, modules, {"owner": owner, "trait": trait, "header": header}, test)
         return close + 1
 
     def last_name(self, a, b):
@@ -320,7 +323,7 @@ class Parser:
             scope.get("public", public), modules, owner, scope.get("trait", ""),
             scope.get("in_trait", False), scope.get("foreign", ""), "safe" in prefix, test,
             {t.text for t in toks[i + 2 : sig_end] if t.kind == "id"},
-            (toks[stop].pos, toks[self.close[stop]].pos) if self.is_at(stop, "{") else ())
+            scope.get("header", ""), (toks[stop].pos, toks[self.close[stop]].pos) if self.is_at(stop, "{") else ())
         self.out.functions.append(function)
         if self.is_at(stop, "{"):
             # Items inside a body are private to it.

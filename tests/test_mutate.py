@@ -67,11 +67,24 @@ class Mutate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = self.crate(d, "impl<T> Set<T> { fn add(&mut self) ensures { ⊤ } { g(); } }", "src/m.rt")
             (root / "src/lib.rt").write_text("mod m;")
-            self.assertEqual({m.name for _, m in mutate.mutants(read_crate(root, root))}, {"m-impl-Set-add"})
+            self.assertEqual({m.name for _, m in mutate.mutants(read_crate(root, root))}, {"m-impl-Set-T-add"})
+            (root / "src/lib.rt").write_text("impl<'a, T: Eq> Show for &'a mut Set<T, 4> where T: Ord { fn f() ensures { ⊤ } { g(); } }")
+            (root / "src/m.rt").unlink()
+            self.assertEqual({m.name for _, m in mutate.mutants(read_crate(root, root))}, {"impl-Show-for-a-mut-Set-T-4-f"})
 
-    def run_with(self, text, *flags):
+    def test_public_functions_are_marked(self):
+        text = "pub fn f() -> bool ensures { ⊤ } { g() } fn g() -> bool ensures { ⊤ } { h() }"
         with tempfile.TemporaryDirectory() as d:
             root = self.crate(d, text)
+            got = {(m.function, m.public) for _, m in mutate.mutants(read_crate(root, root))}
+        self.assertEqual(got, {("f", True), ("g", False)})
+
+    def run_with(self, text, *flags, linked=False):
+        with tempfile.TemporaryDirectory() as d:
+            root = self.crate(d, text)
+            if linked:
+                (root / "src/lib.rt").rename(Path(d, "shared.rt"))
+                (root / "src/lib.rt").symlink_to(Path(d, "shared.rt"))
             Path(d, "MODULE.bazel").touch()
             files = Path(d, "out/x.dev.runfiles/_main/c/src")
             files.mkdir(parents=True)
@@ -91,6 +104,10 @@ class Mutate(unittest.TestCase):
             "the whole body is empty": "refused", "without `keep();`": "refused", "without `drop(a == b);`": "survived",
             "`==` is `!=`": "broken", "without `other();`": "survived"})
         self.assertEqual(self.status, 1)
+
+    def test_source_that_is_a_link(self):
+        got = self.run_with("fn f() ensures { ⊤ } { keep(); other(); }", linked=True)
+        self.assertEqual([m["status"] for m in got["mutants"]], ["refused", "refused", "survived"])
 
     def test_function_that_does_not_prove_is_skipped(self):
         got = self.run_with("fn unready() ensures { ⊤ } { keep(); }")
