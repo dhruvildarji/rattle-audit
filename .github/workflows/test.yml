@@ -6,7 +6,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - run: python3 -m unittest discover tests
@@ -26,4 +26,5 @@ jobs:
         with:
           path: demo
           against: HEAD
-      - run: test "${{ steps.weaker.outcome }}" = failure
+      - name: It failed, and only after it wrote its report
+        run: test "${{ steps.weaker.outcome }} ${{ steps.weaker.outputs.result }}" = "failure review"

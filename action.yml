@@ -10,17 +10,23 @@ inputs:
   strict:
     description: Whether to fail if a person should look at a change
     default: "true"
+outputs:
+  result:
+    description: "'passed', 'review' if strict is on and a person should look, or 'error'. Unset if the action stopped early."
+    value: ${{ steps.audit.outputs.result }}
 runs:
   using: composite
   steps:
-    - shell: bash
+    - id: audit
+      shell: bash
       env:
         AUDIT: ${{ github.action_path }}/rattle-audit
         AUDIT_PATH: ${{ inputs.path }}
         AGAINST: ${{ inputs.against }}
         STRICT: ${{ inputs.strict }}
       run: |
-        set -uo pipefail
+        # GitHub starts bash with -e, which would end this before the report is written.
+        set +e -uo pipefail
         if ! git rev-parse --quiet --verify --end-of-options "$AGAINST^{commit}" > /dev/null; then
           echo "::error::rattle-audit: the commit to compare with isn't here. Give actions/checkout 'fetch-depth: 0', or set 'against'."
           exit 2
@@ -37,4 +43,6 @@ runs:
         # Indented text can't end the block, whatever a contract says.
         { echo "### rattle-audit"; echo; head -c 900000 "$report" | sed 's/^/    /'; } >> "$GITHUB_STEP_SUMMARY"
         [ "$status" != 1 ] || echo "::error::rattle-audit: a promise got weaker or changed, so a person should read the report."
+        case $status in 0) result=passed ;; 1) result=review ;; *) result=error ;; esac
+        echo "result=$result" >> "$GITHUB_OUTPUT"
         exit "$status"
