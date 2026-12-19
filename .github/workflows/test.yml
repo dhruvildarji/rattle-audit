@@ -1,0 +1,29 @@
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 -m unittest discover tests
+      - name: The action passes if nothing changed
+        uses: ./
+        with:
+          path: demo
+          against: HEAD
+      - name: Weaken a contract
+        run: |
+          sed -i 's/ensures { items.new ≡ items.old ++ \[ n \] }/ensures { ⊤ }/' demo/src/lib.rt
+          ! git diff --quiet
+      - name: The action refuses that
+        id: weaker
+        continue-on-error: true
+        uses: ./
+        with:
+          path: demo
+          against: HEAD
+      - run: test "${{ steps.weaker.outcome }}" = failure
